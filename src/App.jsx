@@ -233,6 +233,13 @@ const fmtDureza=(n)=>n==null?"":new Intl.NumberFormat("pt-BR",{maximumFractionDi
 // Padrão do projeto: toda medida em mm exibida com exatamente 2 casas decimais (ex: 6,00mm · 12,70mm)
 const fmtMM=(n)=>n==null?"—":new Intl.NumberFormat("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}).format(n)+"mm";
 
+// ── Cálculo de Matéria-Prima: ligas de fundição cadastradas pelo usuário (composição + perda de fusão) ──
+// Composições fornecidas pelo próprio Caique — específicas do processo da usina, não são norma pública.
+const MATERIA_PRIMA_SEED = [
+  {id:"c272",nome:"Latão C272",perda:3,componentes:[{elemento:"Cobre",percentual:63},{elemento:"Zinco",percentual:37}]},
+  {id:"c360",nome:"Latão C360",perda:3,componentes:[{elemento:"Cobre",percentual:62},{elemento:"Zinco",percentual:35},{elemento:"Chumbo",percentual:3}]},
+];
+
 const LIGA_DENSIDADES = {
   "Cobre":        8.96,
   "Latão":        8.50,
@@ -3683,6 +3690,232 @@ function TabelaTolerancePage({T,onBack}) {
   );
 }
 
+// ── MateriaPrimaPage: calcula insumos brutos necessários p/ produzir um lote líquido de liga ──
+function MateriaPrimaPage({T,onBack}) {
+  const [ligas,setLigas]=useState([]);
+  const [loading,setLoading]=useState(true);
+  const [ligaId,setLigaId]=useState(null);
+  const [qtdLiquida,setQtdLiquida]=useState("10");
+  const [unidade,setUnidade]=useState("ton"); // ton | kg
+  const [showGerenciar,setShowGerenciar]=useState(false);
+  const [editando,setEditando]=useState(null); // liga sendo editada/criada
+  const [confirmDel,setConfirmDel]=useState(null);
+
+  useEffect(()=>{
+    (async()=>{
+      let list=null;
+      try{const r=await window.storage.get("materia_prima_ligas");if(r)list=JSON.parse(r.value);}catch(_){}
+      if(!list||list.length===0){
+        list=MATERIA_PRIMA_SEED;
+        try{await window.storage.set("materia_prima_ligas",JSON.stringify(list));}catch(_){}
+      }
+      setLigas(list);
+      setLigaId(list[0]?.id||null);
+      setLoading(false);
+    })();
+  },[]);
+
+  const persist=async(list)=>{setLigas(list);try{await window.storage.set("materia_prima_ligas",JSON.stringify(list));}catch(_){}};
+  const liga=ligas.find(l=>l.id===ligaId);
+  const somaPercentual=liga?liga.componentes.reduce((s,c)=>s+(parseNum(c.percentual)||0),0):0;
+
+  const netKg=(parseNum(qtdLiquida)||0)*(unidade==="ton"?1000:1);
+  const perdaFrac=liga?(parseNum(liga.perda)||0)/100:0;
+  const brutoTotal=liga&&netKg>0&&perdaFrac<1?netKg/(1-perdaFrac):null;
+  const perdaKg=brutoTotal!=null?brutoTotal-netKg:null;
+  const porElemento=liga&&brutoTotal!=null?liga.componentes.map(c=>({elemento:c.elemento,percentual:c.percentual,kg:brutoTotal*(parseNum(c.percentual)||0)/100})):[];
+
+  const cSt={background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:T.compact?14:20};
+  const iSt={width:"100%",background:T.inputBg,border:`1px solid ${T.border}`,borderRadius:8,padding:"9px 11px",color:T.text,fontSize:14,boxSizing:"border-box",outline:"none"};
+  const lSt={display:"block",fontSize:11.5,color:T.sub,marginBottom:5,fontWeight:600};
+
+  const novaLiga=()=>setEditando({id:"l_"+Date.now(),nome:"",perda:"3",componentes:[{elemento:"",percentual:""}]});
+  const editarLiga=(l)=>setEditando(JSON.parse(JSON.stringify(l)));
+  const addComponente=()=>setEditando(p=>({...p,componentes:[...p.componentes,{elemento:"",percentual:""}]}));
+  const removeComponente=(i)=>setEditando(p=>({...p,componentes:p.componentes.filter((_,idx)=>idx!==i)}));
+  const setComponente=(i,k)=>(e)=>setEditando(p=>{const c=[...p.componentes];c[i]={...c[i],[k]:e.target.value};return{...p,componentes:c};});
+  const salvarLiga=async()=>{
+    if(!editando.nome.trim()){toast("Dê um nome para a liga.","error");return;}
+    if(editando.componentes.some(c=>!c.elemento.trim()||c.percentual==="")){toast("Preencha todos os elementos e percentuais.","error");return;}
+    const existe=ligas.some(l=>l.id===editando.id);
+    const novaLista=existe?ligas.map(l=>l.id===editando.id?editando:l):[...ligas,editando];
+    await persist(novaLista);
+    setLigaId(editando.id);
+    setEditando(null);
+    toast(`Liga "${editando.nome}" salva com sucesso!`);
+  };
+  const excluirLiga=async(id)=>{
+    const nova=ligas.filter(l=>l.id!==id);
+    await persist(nova);
+    if(ligaId===id)setLigaId(nova[0]?.id||null);
+    setConfirmDel(null);
+    toast("Liga excluída.","info");
+  };
+
+  if(loading)return (
+    <div className="dg-page">
+      <div className="dg-grid dg-grid-3" style={{display:"grid",gap:14}}>
+        {Array.from({length:3}).map((_,i)=><SkeletonCard key={i} T={T}/>)}
+      </div>
+    </div>
+  );
+
+  return (
+    <div>
+      <button onClick={onBack} style={{display:"flex",alignItems:"center",gap:6,background:T.card,color:T.sub,border:`1px solid ${T.border}`,borderRadius:8,padding:"8px 14px",cursor:"pointer",fontSize:13,marginBottom:18}}>← Voltar para Biblioteca</button>
+
+      <div style={{...cSt,marginBottom:16,borderTop:"3px solid #3b82f6"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:10}}>
+          <div>
+            <div style={{fontSize:15,fontWeight:600,color:T.text,marginBottom:4}}>🧪 Cálculo de Matéria-Prima</div>
+            <div style={{fontSize:12,color:T.muted}}>Calcula quanto de insumo bruto enviar pra usina pra obter uma quantidade líquida de liga, já considerando a perda de fusão.</div>
+          </div>
+          <button onClick={()=>{setShowGerenciar(!showGerenciar);setEditando(null);}} style={{display:"flex",alignItems:"center",gap:6,background:showGerenciar?T.card2:"#3b82f620",color:showGerenciar?T.sub:"#3b82f6",border:`1px solid ${showGerenciar?T.border:"#3b82f6"}`,borderRadius:8,padding:"8px 14px",cursor:"pointer",fontSize:13,fontWeight:600,flexShrink:0}}>⚙ Gerenciar Ligas</button>
+        </div>
+      </div>
+
+      {showGerenciar&&(
+        <div style={{...cSt,marginBottom:16,borderTop:"3px solid #f59e0b"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <div style={{fontSize:14,fontWeight:600,color:T.text}}>Ligas Cadastradas</div>
+            {!editando&&<button onClick={novaLiga} style={{display:"flex",alignItems:"center",gap:5,background:"#3b82f620",color:"#3b82f6",border:"none",borderRadius:6,padding:"6px 12px",cursor:"pointer",fontSize:12.5,fontWeight:600}}><Plus size={13}/> Nova Liga</button>}
+          </div>
+
+          {!editando?(
+            <div style={{display:"flex",flexDirection:"column",gap:8}}>
+              {ligas.map(l=>{
+                const soma=l.componentes.reduce((s,c)=>s+(parseNum(c.percentual)||0),0);
+                return (
+                  <div key={l.id} style={{background:T.card2,border:`1px solid ${T.border}`,borderRadius:8,padding:12}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
+                      <div>
+                        <div style={{fontSize:13.5,fontWeight:600,color:T.text}}>{l.nome} <span style={{fontSize:11,color:T.faint,fontWeight:400}}>· perda {l.perda}%</span></div>
+                        <div style={{fontSize:12,color:T.sub,marginTop:3}}>{l.componentes.map(c=>`${c.elemento} ${c.percentual}%`).join(" · ")} {soma!==100&&<span style={{color:"#ef4444"}}> (soma {soma}%, deveria ser 100%)</span>}</div>
+                      </div>
+                      <div style={{display:"flex",gap:6,flexShrink:0}}>
+                        <button onClick={()=>editarLiga(l)} style={{background:"#3b82f620",color:"#60a5fa",border:"none",borderRadius:6,padding:"5px 10px",cursor:"pointer"}}><Edit2 size={12}/></button>
+                        {confirmDel===l.id?(
+                          <>
+                            <button onClick={()=>excluirLiga(l.id)} style={{background:"#ef4444",color:"#fff",border:"none",borderRadius:6,padding:"5px 10px",cursor:"pointer",fontSize:11,fontWeight:600}}>Confirmar</button>
+                            <button onClick={()=>setConfirmDel(null)} style={{background:"transparent",color:T.sub,border:`1px solid ${T.border}`,borderRadius:6,padding:"5px 10px",cursor:"pointer",fontSize:11}}>Cancelar</button>
+                          </>
+                        ):(
+                          <button onClick={()=>setConfirmDel(l.id)} style={{background:"#ef444420",color:"#ef4444",border:"none",borderRadius:6,padding:"5px 10px",cursor:"pointer"}}><Trash2 size={12}/></button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {ligas.length===0&&<div style={{textAlign:"center",padding:20,color:T.faint,fontSize:13}}>Nenhuma liga cadastrada ainda.</div>}
+            </div>
+          ):(
+            <div>
+              <div className="dg-grid dg-grid-2" style={{display:"grid",gap:12,marginBottom:14}}>
+                <div>
+                  <label style={lSt}>Nome da Liga</label>
+                  <input value={editando.nome} onChange={e=>setEditando(p=>({...p,nome:e.target.value}))} placeholder="Ex: Latão C272" style={iSt}/>
+                </div>
+                <div>
+                  <label style={lSt}>Perda de Fusão (%)</label>
+                  <input value={editando.perda} onChange={e=>setEditando(p=>({...p,perda:e.target.value}))} placeholder="Ex: 3" style={iSt}/>
+                </div>
+              </div>
+              <label style={lSt}>Componentes (deve somar 100%)</label>
+              <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:10}}>
+                {editando.componentes.map((c,i)=>(
+                  <div key={i} style={{display:"flex",gap:8,alignItems:"center"}}>
+                    <input value={c.elemento} onChange={setComponente(i,"elemento")} placeholder="Ex: Cobre" style={{...iSt,flex:2}}/>
+                    <input value={c.percentual} onChange={setComponente(i,"percentual")} placeholder="% Ex: 63" style={{...iSt,flex:1}}/>
+                    {editando.componentes.length>1&&<button onClick={()=>removeComponente(i)} style={{background:"#ef444420",color:"#ef4444",border:"none",borderRadius:6,padding:"9px 11px",cursor:"pointer",flexShrink:0}}><Trash2 size={12}/></button>}
+                  </div>
+                ))}
+              </div>
+              <button onClick={addComponente} style={{display:"flex",alignItems:"center",gap:5,background:"transparent",color:"#3b82f6",border:"1px dashed #3b82f6",borderRadius:6,padding:"6px 12px",cursor:"pointer",fontSize:12.5,fontWeight:600,marginBottom:16}}><Plus size={12}/> Adicionar Elemento</button>
+              <div style={{display:"flex",justifyContent:"flex-end",gap:8}}>
+                <button onClick={()=>setEditando(null)} style={{background:"transparent",color:T.sub,border:`1px solid ${T.border}`,borderRadius:8,padding:"9px 16px",cursor:"pointer",fontSize:14}}>Cancelar</button>
+                <button onClick={salvarLiga} style={{display:"flex",alignItems:"center",gap:6,background:"#3b82f6",color:"#fff",border:"none",borderRadius:8,padding:"9px 18px",cursor:"pointer",fontWeight:600,fontSize:14}}><Save size={14}/> Salvar Liga</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {ligas.length===0&&!showGerenciar?(
+        <div style={{...cSt,textAlign:"center",padding:52}}>
+          <div className="dg-empty-icon" style={{width:64,height:64,borderRadius:"50%",background:"#3b82f620",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px",fontSize:30}}>🧪</div>
+          <div style={{color:T.text,fontSize:16,fontWeight:600,marginBottom:6}}>Nenhuma liga cadastrada</div>
+          <div style={{color:T.faint,fontSize:13}}>Clique em <strong style={{color:"#60a5fa"}}>Gerenciar Ligas</strong> pra cadastrar a primeira.</div>
+        </div>
+      ):ligas.length>0&&(
+        <div style={{...cSt,borderTop:"3px solid #10b981"}}>
+          <div className="dg-grid dg-grid-2" style={{display:"grid",gap:12,marginBottom:16}}>
+            <div>
+              <label style={lSt}>Liga</label>
+              <select value={ligaId||""} onChange={e=>setLigaId(e.target.value)} style={iSt}>
+                {ligas.map(l=><option key={l.id} value={l.id}>{l.nome}</option>)}
+              </select>
+            </div>
+            <div>
+              <label style={lSt}>Quantidade Líquida Desejada</label>
+              <div style={{display:"flex",gap:8}}>
+                <input value={qtdLiquida} onChange={e=>setQtdLiquida(e.target.value)} placeholder="Ex: 10" style={iSt}/>
+                <select value={unidade} onChange={e=>setUnidade(e.target.value)} style={{...iSt,maxWidth:110}}>
+                  <option value="ton">toneladas</option>
+                  <option value="kg">kg</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {liga&&somaPercentual!==100&&(
+            <div style={{background:"#ef444415",border:"1px solid #ef444440",color:"#ef4444",borderRadius:8,padding:"9px 12px",fontSize:12.5,marginBottom:16}}>
+              ⚠️ Os componentes dessa liga somam {somaPercentual}%, não 100%. Corrija em "Gerenciar Ligas" pra o cálculo ficar exato.
+            </div>
+          )}
+
+          {brutoTotal!=null&&(
+            <>
+              <div className="dg-grid dg-grid-2" style={{display:"grid",gap:12,marginBottom:16}}>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #3b82f6"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",letterSpacing:.4,marginBottom:4}}>Insumo Bruto Total a Enviar</div>
+                  <div style={{fontSize:22,fontWeight:700,color:"#3b82f6"}}>{fmtKg(brutoTotal)}</div>
+                </div>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #ef4444"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",letterSpacing:.4,marginBottom:4}}>Perda Estimada na Fusão ({liga.perda}%)</div>
+                  <div style={{fontSize:22,fontWeight:700,color:"#ef4444"}}>{fmtKg(perdaKg)}</div>
+                </div>
+              </div>
+
+              <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:10}}>Distribuição por Matéria-Prima</div>
+              <div style={{overflowX:"auto"}}>
+                <table style={{width:"100%",borderCollapse:"collapse",fontSize:13.5}}>
+                  <thead><tr style={{borderBottom:`1px solid ${T.border}`}}>
+                    <th style={{padding:"8px 10px",textAlign:"left",color:T.muted,fontSize:11,textTransform:"uppercase"}}>Elemento</th>
+                    <th style={{padding:"8px 10px",textAlign:"left",color:T.muted,fontSize:11,textTransform:"uppercase"}}>% da Composição</th>
+                    <th style={{padding:"8px 10px",textAlign:"left",color:T.muted,fontSize:11,textTransform:"uppercase"}}>Quantidade a Enviar</th>
+                  </tr></thead>
+                  <tbody>{porElemento.map(p=>(
+                    <tr key={p.elemento} style={{borderBottom:`1px solid ${T.border}50`}}>
+                      <td style={{padding:"9px 10px",color:T.text,fontWeight:600}}>{p.elemento}</td>
+                      <td style={{padding:"9px 10px",color:T.sub}}>{p.percentual}%</td>
+                      <td style={{padding:"9px 10px",color:"#10b981",fontWeight:700}}>{fmtKg(p.kg)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div style={{fontSize:11,color:T.faint,textAlign:"center",marginTop:12}}>
+        Fórmula: Insumo Bruto = Líquido Desejado ÷ (1 − % Perda de Fusão). Cada matéria-prima = Insumo Bruto × % da composição. Percentuais e perdas são específicos do processo — cadastrados por vocês, não são padrão de norma.
+      </div>
+    </div>
+  );
+}
+
 function BibliotecaPage({T,onNavigate}) {
   const cSt={background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:T.compact?14:20};
   const modules=[
@@ -3691,6 +3924,7 @@ function BibliotecaPage({T,onNavigate}) {
     {id:"ligas",  emoji:"🪙", label:"Tabela de Ligas",            desc:"Composição química das principais ligas de cobre, latão, alumínio, aço e bronze.", ready:true},
     {id:"conv",   emoji:"🔄", label:"Conversor de Unidades",     desc:"Converta entre kg, lb, polegadas, milímetros e outras unidades comuns.", ready:true},
     {id:"tol",    emoji:"📏", label:"Tolerâncias Dimensionais (ISO 286)", desc:"Calcule a tolerância de qualquer medida nos graus IT5 a IT16.", ready:true},
+    {id:"materiaprima",emoji:"🧪",label:"Cálculo de Matéria-Prima", desc:"Calcule os insumos brutos necessários pra produzir um lote líquido de liga, com perda de fusão.", ready:true},
   ];
   return (
     <div>
@@ -3707,7 +3941,7 @@ function BibliotecaPage({T,onNavigate}) {
       </div>
       <div className="dg-grid dg-grid-3" style={{display:"grid",gap:14}}>
         {modules.map(({id,emoji,label,desc,ready})=>(
-          <div key={label} onClick={()=>{if(!ready||!onNavigate)return;if(id==="peso")onNavigate("calc-pesos");if(id==="conv")onNavigate("calc-unidades");if(id==="ligas")onNavigate("tabela-ligas");if(id==="medidas")onNavigate("tabela-medidas");if(id==="tol")onNavigate("tabela-tolerancia");}}
+          <div key={label} onClick={()=>{if(!ready||!onNavigate)return;if(id==="peso")onNavigate("calc-pesos");if(id==="conv")onNavigate("calc-unidades");if(id==="ligas")onNavigate("tabela-ligas");if(id==="medidas")onNavigate("tabela-medidas");if(id==="tol")onNavigate("tabela-tolerancia");if(id==="materiaprima")onNavigate("materia-prima");}}
             className={ready?"dg-lift":""}
             style={{...cSt,opacity:ready?1:.65,cursor:ready?"pointer":"default",borderLeft:`3px solid ${ready?"#3b82f6":T.border}`}}>
             <div style={{fontSize:26,marginBottom:10}}>{emoji}</div>
@@ -3827,6 +4061,38 @@ function AnaliticoPage({T}) {
   if(taxaMetas!=null)insights.push(`Taxa de metas atingidas no período: ${taxaMetas.toFixed(0)}% (${comMeta.filter(l=>l.hit).length} de ${comMeta.length} meses com meta definida).`);
   if(material==="todos"&&materialTopo)insights.push(`Material mais representativo do período: ${materialTopo.tipo} (${fmtRS(materialTopo.rs)}, ${((materialTopo.rs/mixMateriais.reduce((s,m)=>s+m.rs,0))*100).toFixed(0)}% do faturamento por produto).`);
   if(material!=="todos"&&gapProdutos!==0)insights.push(`Gap Vendido vs Faturado de ${material} no período: ${fmtRS(Math.abs(gapProdutos))} ${gapProdutos>0?"pendente de faturamento":"faturado além do vendido (backlog anterior)"}.`);
+
+  // ── Tendência do Gap Vendido vs Faturado (por produto), mês a mês no período filtrado ──
+  const gapTrend=linhas.map(l=>({mes:l.label,gap:l.vendProd-l.fatProd,vendido:l.vendProd,faturado:l.fatProd}));
+  const temGapTrend=gapTrend.some(g=>g.vendido||g.faturado);
+
+  // ── Semáforo Consolidado: nota única (0-100) combinando meta, tendência e consistência ──
+  const healthScore=(()=>{
+    if(linhas.length===0)return null;
+    const ultimo=linhas[linhas.length-1];
+    const compMeta=ultimo.hit===true?100:ultimo.hit===false?0:50;
+    const compTendencia=media?Math.max(0,Math.min((ultimo.faturamento/media)*100,130))*(100/130):50;
+    const compConsistencia=taxaMetas!=null?taxaMetas:50;
+    const nota=compMeta*0.4+compTendencia*0.3+compConsistencia*0.3;
+    const cor=nota>=75?"#10b981":nota>=50?"#f59e0b":"#ef4444";
+    const label=nota>=75?"Excelente":nota>=50?"Atenção":"Crítico";
+    return {nota,cor,label,ultimo,compMeta,compTendencia,compConsistencia};
+  })();
+
+  const doCSV=()=>exportCSV(linhas.map(l=>[l.label,l.faturamento,l.vendido,l.vendProd-l.fatProd,l.hit==null?"Sem meta":l.hit?"Sim":"Não"]),["Mês","Faturamento","Vendido","Gap Vendido-Faturado","Meta Batida"],"painel_analitico.csv");
+  const doXLSX=()=>exportXLSX(linhas.map(l=>[l.label,l.faturamento,l.vendido,l.vendProd-l.fatProd,l.hit==null?"Sem meta":l.hit?"Sim":"Não"]),["Mês","Faturamento","Vendido","Gap Vendido-Faturado","Meta Batida"],"painel_analitico.xlsx","Painel Analítico");
+  const doPDF=()=>exportPDF(`
+    <div class="pdf-cover">
+      <h2>Painel Analítico</h2>
+      <p class="sub">Gerado em ${new Date().toLocaleDateString("pt-BR")} · Período: ${PERIODOS.find(p=>p.k===periodo)?.label} · Material: ${material==="todos"?"Todos":material}</p>
+      <div class="pdf-kpis">
+        <div class="pdf-kpi accent"><div class="lbl">Faturamento no Período</div><div class="val">${fmtRS(totalFat)}</div></div>
+        <div class="pdf-kpi"><div class="lbl">Vendido no Período</div><div class="val">${fmtRS(totalVend)}</div></div>
+        <div class="pdf-kpi"><div class="lbl">Média Mensal</div><div class="val">${media!=null?fmtRS(media):"—"}</div></div>
+        <div class="pdf-kpi"><div class="lbl">Taxa de Metas</div><div class="val">${taxaMetas!=null?taxaMetas.toFixed(0)+"%":"—"}</div></div>
+      </div>
+    </div>
+    <table><thead><tr><th>Mês</th><th>Faturamento</th><th>Vendido</th><th>Gap Vendido-Faturado</th><th>Meta Batida</th></tr></thead><tbody>${linhas.map(l=>`<tr><td>${l.label}</td><td>${fmtRS(l.faturamento)}</td><td>${fmtRS(l.vendido)}</td><td>${fmtRS(l.vendProd-l.fatProd)}</td><td>${l.hit==null?"Sem meta":l.hit?"Sim":"Não"}</td></tr>`).join('')}</tbody></table>`,"Painel Analítico");
 
   if(loading)return (
     <div className="dg-page">
@@ -4567,7 +4833,7 @@ export default function App() {
     {section:"Biblioteca",items:[{id:"biblioteca",label:"Biblioteca",icon:Package}]},
     ...(isAdmin(currentUser)?[{section:"Administração",items:[{id:"usuarios",label:"Usuários",icon:UsersIcon},{id:"auditoria",label:"Log de Auditoria",icon:Shield}]}]:[]),
   ];
-  const titles={home:"Início",diario:"Fechamento Diário",fechados:"Meses Fechados",analitico:"Painel Analítico",biblioteca:"Biblioteca",usuarios:"Usuários",auditoria:"Log de Auditoria","calc-pesos":"Calculadora de Pesos","calc-unidades":"Conversor de Unidades","tabela-ligas":"Tabela de Ligas","tabela-medidas":"Tabela de Medidas Padronizadas","tabela-tolerancia":"Tolerâncias Dimensionais (ISO 286)"};
+  const titles={home:"Início",diario:"Fechamento Diário",fechados:"Meses Fechados",analitico:"Painel Analítico",biblioteca:"Biblioteca",usuarios:"Usuários",auditoria:"Log de Auditoria","calc-pesos":"Calculadora de Pesos","calc-unidades":"Conversor de Unidades","tabela-ligas":"Tabela de Ligas","tabela-medidas":"Tabela de Medidas Padronizadas","tabela-tolerancia":"Tolerâncias Dimensionais (ISO 286)","materia-prima":"Cálculo de Matéria-Prima"};
   const handleMonthClosed=()=>{setReloadKey(k=>k+1);setPage("fechados");};
 
   if(authLoading){
@@ -4694,6 +4960,7 @@ export default function App() {
           {page==="tabela-ligas"&&<TabelaLigasPage T={T} onBack={()=>setPage("biblioteca")}/>}
           {page==="tabela-medidas"&&<TabelaMedidasPage T={T} onBack={()=>setPage("biblioteca")}/>}
           {page==="tabela-tolerancia"&&<TabelaTolerancePage T={T} onBack={()=>setPage("biblioteca")}/>}
+          {page==="materia-prima"&&<MateriaPrimaPage T={T} onBack={()=>setPage("biblioteca")}/>}
           {page==="usuarios"&&isAdmin(currentUser)&&<UsersPage T={T} currentUser={currentUser} onUserUpdated={setCurrentUser}/>}
           {page==="auditoria"&&isAdmin(currentUser)&&<AuditLogPage T={T}/>}
         </div>
