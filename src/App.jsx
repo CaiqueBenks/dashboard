@@ -235,6 +235,25 @@ const fmtMM=(n)=>n==null?"—":new Intl.NumberFormat("pt-BR",{minimumFractionDig
 
 // ── Cálculo de Matéria-Prima: ligas de fundição cadastradas pelo usuário (composição + perda de fusão) ──
 // Composições fornecidas pelo próprio Caique — específicas do processo da usina, não são norma pública.
+// ── Trefilação de Tubos: dados de equipamento (bancadas) e fórmulas da planilha CÁLCULOS.xlsx (aba CÁLCULO TUBOS) ──
+// Capacidade máxima de comprimento (mm) de entrada e saída de cada bancada de trefila.
+const TREFILAS_BANCADA = [
+  {id:"TRF01",innMax:7100,outMax:11500},{id:"TRF02",innMax:7500,outMax:11500},
+  {id:"TRF03",innMax:8200,outMax:12000},{id:"TRF04",innMax:8200,outMax:12000},
+  {id:"TRF05",innMax:8200,outMax:11000},{id:"TRF06",innMax:6000,outMax:11000},
+  {id:"TRF07",innMax:6530,outMax:9500}, {id:"TRF08",innMax:6530,outMax:9500},
+  {id:"TRF09",innMax:6400,outMax:10600},{id:"TRF10",innMax:6400,outMax:10600},
+  {id:"TRF14",innMax:6150,outMax:8550}, {id:"TRF15",innMax:6150,outMax:8550},
+  {id:"TRF16",innMax:6150,outMax:8550}, {id:"TRF17",innMax:6150,outMax:8550},
+  {id:"TRF19",innMax:8500,outMax:12300},{id:"TRF20",innMax:7000,outMax:10500},
+  {id:"TRF23",innMax:8300,outMax:9100}, {id:"TRF24",innMax:9700,outMax:10800},
+];
+// Área da seção de tubo de parede fina, mm² — mesma aproximação da planilha: (Ø − parede) × parede × π
+const areaSecaoTubo=(od,e)=>(od-e)*e*Math.PI;
+// Comprimento máximo (mm) que passa no tanque de decapagem/recozimento — acima disso, corta ao meio (÷2 − 150mm de ponta)
+const TREFILA_LIMITE_CORTE=7000;
+const TREFILA_PERDA_CORTE=150;
+
 const MATERIA_PRIMA_SEED = [
   {id:"c272",nome:"Latão C272",perda:3,componentes:[{elemento:"Cobre",percentual:63},{elemento:"Zinco",percentual:37}]},
   {id:"c360",nome:"Latão C360",perda:3,componentes:[{elemento:"Cobre",percentual:62},{elemento:"Zinco",percentual:35},{elemento:"Chumbo",percentual:3}]},
@@ -3916,6 +3935,278 @@ function MateriaPrimaPage({T,onBack}) {
   );
 }
 
+// ── TrefilacaoTubosPage: Rendimento MP→Acabado, Roteiro de Passes (auto), Trefilas (equipamento) ──
+// Baseado na aba "CÁLCULO TUBOS" da planilha CÁLCULOS.xlsx de Caique/Metalfama.
+function TrefilacaoTubosPage({T,onBack}) {
+  const [aba,setAba]=useState("rendimento");
+  const cSt={background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:T.compact?14:20};
+  const iSt={width:"100%",background:T.inputBg,border:`1px solid ${T.border}`,borderRadius:8,padding:"9px 11px",color:T.text,fontSize:14,boxSizing:"border-box",outline:"none"};
+  const lSt={display:"block",fontSize:11.5,color:T.sub,marginBottom:5,fontWeight:600};
+
+  // ══════════ ABA 1: RENDIMENTO MP → ACABADO ══════════
+  const [liga,setLiga]=useState("Cobre");
+  const [mpOd,setMpOd]=useState("25,40");
+  const [mpParede,setMpParede]=useState("1,58");
+  const [mpComp,setMpComp]=useState("6000");
+  const [paOd,setPaOd]=useState("15,87");
+  const [paParede,setPaParede]=useState("0,91");
+  const [paComp,setPaComp]=useState("7200");
+  const [paQtd,setPaQtd]=useState("100");
+  const [pecasPorBarra,setPecasPorBarra]=useState("2");
+
+  const densidade=LIGA_DENSIDADES[liga]||8.9;
+  const rOd=parseNum(mpOd),rE=parseNum(mpParede),rComp=parseNum(mpComp);
+  const pOd=parseNum(paOd),pE=parseNum(paParede),pComp=parseNum(paComp),pQtd=parseNum(paQtd),pPorBarra=parseNum(pecasPorBarra);
+  const rendimento=(()=>{
+    if(!rOd||!rE||!rComp||!pOd||!pE||!pComp||!pQtd||!pPorBarra)return null;
+    const areaMP=areaSecaoTubo(rOd,rE), areaPA=areaSecaoTubo(pOd,pE);
+    if(areaMP<=0||areaPA<=0||areaPA>=areaMP)return null;
+    const pesoMetroMP=(areaMP*densidade)/1000, pesoMetroPA=(areaPA*densidade)/1000;
+    const pesoBarraMP=(rComp/1000)*pesoMetroMP, pesoBarraPA=(pComp/1000)*pesoMetroPA;
+    const qntBarras=Math.ceil(pQtd/pPorBarra);
+    const totalKgBruto=qntBarras*pesoBarraMP, totalKgLiquido=pQtd*pesoBarraPA;
+    const coeficiente=areaMP/areaPA;
+    const raGlobal=(1-areaPA/areaMP)*100;
+    const compAcabadoTeorico=rComp*coeficiente;
+    const compMPpara1Peca=pComp/coeficiente;
+    const compNecessarioMP=pPorBarra*compMPpara1Peca;
+    const pontaPerda=rComp-compNecessarioMP;
+    const sucataPct=(1-compNecessarioMP/rComp)*100;
+    return {areaMP,areaPA,pesoMetroMP,pesoMetroPA,pesoBarraMP,pesoBarraPA,qntBarras,totalKgBruto,totalKgLiquido,coeficiente,raGlobal,compAcabadoTeorico,compMPpara1Peca,compNecessarioMP,pontaPerda,sucataPct};
+  })();
+
+  // ══════════ ABA 2: ROTEIRO DE PASSES (auto) ══════════
+  const [odIni,setOdIni]=useState("25,40");
+  const [eIni,setEIni]=useState("1,58");
+  const [compIni,setCompIni]=useState("6000");
+  const [odFinal,setOdFinal]=useState("15,87");
+  const [eFinal,setEFinal]=useState("0,91");
+  const [reducaoAlvo,setReducaoAlvo]=useState("22");
+  const [passes,setPasses]=useState([]);
+
+  const gerarRoteiro=()=>{
+    const oI=parseNum(odIni),eI0=parseNum(eIni),oF=parseNum(odFinal),eF0=parseNum(eFinal),rPct=parseNum(reducaoAlvo);
+    if(!oI||!eI0||!oF||!eF0||!rPct){toast("Preencha Ø e parede inicial/final, e a % de redução por passe.","error");return;}
+    const areaI=areaSecaoTubo(oI,eI0),areaF=areaSecaoTubo(oF,eF0);
+    if(areaF>=areaI){toast("A área final precisa ser menor que a inicial (o tubo precisa afinar).","error");return;}
+    if(rPct<=0||rPct>=100){toast("A % de redução por passe deve estar entre 0 e 100.","error");return;}
+    const targetRatio=1-(rPct/100);
+    const ratioTotal=areaF/areaI;
+    const N=Math.max(1,Math.ceil(Math.log(ratioTotal)/Math.log(targetRatio)));
+    const novos=[];
+    for(let i=1;i<=N;i++){
+      const frac=i/N;
+      const od=oI*Math.pow(oF/oI,frac);
+      const e=eI0*Math.pow(eF0/eI0,frac);
+      novos.push({od:od.toFixed(2),parede:e.toFixed(2)});
+    }
+    setPasses(novos);
+    toast(`Roteiro gerado: ${N} passe(s).`);
+  };
+  const addPasse=()=>setPasses(p=>[...p,{od:odFinal,parede:eFinal}]);
+  const removePasse=(i)=>setPasses(p=>p.filter((_,idx)=>idx!==i));
+  const setPasseField=(i,k)=>(e)=>setPasses(p=>{const n=[...p];n[i]={...n[i],[k]:e.target.value};return n;});
+
+  const passesCalc=(()=>{
+    const oI=parseNum(odIni),eI0=parseNum(eIni),cI=parseNum(compIni);
+    if(!oI||!eI0||!cI)return [];
+    let areaAnt=areaSecaoTubo(oI,eI0),compAnt=cI,furoAnt=oI-2*eI0;
+    const out=[];
+    passes.forEach((p,i)=>{
+      const od=parseNum(p.od),e=parseNum(p.parede);
+      if(!od||!e||e*2>=od){out.push(null);return;}
+      const area=areaSecaoTubo(od,e);
+      const compEntrada=compAnt;
+      let comp=compAnt*(areaAnt/area);
+      let cortado=false;
+      const ultimo=i===passes.length-1;
+      if(comp>TREFILA_LIMITE_CORTE&&!ultimo){comp=comp/2-TREFILA_PERDA_CORTE;cortado=true;}
+      const RA=(1-area/areaAnt)*100;
+      const furo=od-2*e;
+      const folga=furoAnt-furo;
+      const compativeis=TREFILAS_BANCADA.filter(t=>compEntrada<=t.innMax&&comp<=t.outMax);
+      out.push({passe:i+1,od,parede:e,area,compEntrada,comp,RA,furo,folga,cortado,compativeis});
+      areaAnt=area;compAnt=comp;furoAnt=furo;
+    });
+    return out;
+  })();
+
+  return (
+    <div>
+      <button onClick={onBack} style={{display:"flex",alignItems:"center",gap:6,background:T.card,color:T.sub,border:`1px solid ${T.border}`,borderRadius:8,padding:"8px 14px",cursor:"pointer",fontSize:13,marginBottom:18}}>← Voltar para Biblioteca</button>
+
+      <div style={{...cSt,marginBottom:16,borderTop:"3px solid #3b82f6"}}>
+        <div style={{fontSize:15,fontWeight:600,color:T.text,marginBottom:4}}>🔧 Trefilação de Tubos</div>
+        <div style={{fontSize:12,color:T.muted}}>Rendimento matéria-prima → acabado, roteiro de passes com sugestão automática, e referência de bancadas de trefila.</div>
+      </div>
+
+      <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+        {[{k:"rendimento",label:"Rendimento MP → Acabado",emoji:"⚖️"},{k:"roteiro",label:"Roteiro de Passes",emoji:"🔄"},{k:"trefilas",label:"Trefilas (Equipamento)",emoji:"🏭"}].map(t=>(
+          <button key={t.k} onClick={()=>setAba(t.k)} style={{
+            display:"flex",alignItems:"center",gap:6,padding:"8px 16px",borderRadius:8,cursor:"pointer",
+            background:aba===t.k?"#3b82f620":T.card2,color:aba===t.k?"#3b82f6":T.sub,
+            border:`1.5px solid ${aba===t.k?"#3b82f6":T.border}`,fontSize:13,fontWeight:aba===t.k?600:400,
+          }}><span style={{fontSize:15}}>{t.emoji}</span>{t.label}</button>
+        ))}
+      </div>
+
+      {aba==="rendimento"&&(
+        <div style={{...cSt,borderTop:"3px solid #10b981"}}>
+          <div className="dg-grid dg-grid-2" style={{display:"grid",gap:16,marginBottom:16}}>
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:10}}>Matéria-Prima</div>
+              <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10}}>
+                <div><label style={lSt}>Ø (mm)</label><input value={mpOd} onChange={e=>setMpOd(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Parede (mm)</label><input value={mpParede} onChange={e=>setMpParede(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Comp. (mm)</label><input value={mpComp} onChange={e=>setMpComp(e.target.value)} style={iSt}/></div>
+              </div>
+            </div>
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:10}}>Acabado</div>
+              <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10}}>
+                <div><label style={lSt}>Ø (mm)</label><input value={paOd} onChange={e=>setPaOd(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Parede (mm)</label><input value={paParede} onChange={e=>setPaParede(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Comp. (mm)</label><input value={paComp} onChange={e=>setPaComp(e.target.value)} style={iSt}/></div>
+              </div>
+            </div>
+          </div>
+          <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10,marginBottom:18}}>
+            <div><label style={lSt}>Qtd. Peças Acabadas</label><input value={paQtd} onChange={e=>setPaQtd(e.target.value)} style={iSt}/></div>
+            <div><label style={lSt}>Peças por Barra</label><input value={pecasPorBarra} onChange={e=>setPecasPorBarra(e.target.value)} style={iSt}/></div>
+            <div>
+              <label style={lSt}>Material</label>
+              <select value={liga} onChange={e=>setLiga(e.target.value)} style={iSt}>
+                {Object.keys(LIGA_DENSIDADES).map(l=><option key={l} value={l}>{l} ({LIGA_DENSIDADES[l].toFixed(2)} g/cm³)</option>)}
+              </select>
+            </div>
+          </div>
+
+          {!rendimento?(
+            <div style={{fontSize:12.5,color:T.faint,textAlign:"center",padding:20}}>Preencha todas as medidas (a área acabada precisa ser menor que a de matéria-prima).</div>
+          ):(
+            <>
+              <div className="dg-grid dg-grid-4" style={{display:"grid",gap:12,marginBottom:16}}>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #3b82f6"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",marginBottom:4}}>Qtd. Barras MP</div>
+                  <div style={{fontSize:20,fontWeight:700,color:"#3b82f6"}}>{rendimento.qntBarras}</div>
+                </div>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #06b6d4"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",marginBottom:4}}>Total KG Bruto (MP)</div>
+                  <div style={{fontSize:20,fontWeight:700,color:"#06b6d4"}}>{fmtKg(rendimento.totalKgBruto)}</div>
+                </div>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #10b981"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",marginBottom:4}}>Total KG Líquido (Acabado)</div>
+                  <div style={{fontSize:20,fontWeight:700,color:"#10b981"}}>{fmtKg(rendimento.totalKgLiquido)}</div>
+                </div>
+                <div style={{background:T.card2,borderRadius:10,padding:"14px 16px",borderLeft:"3px solid #f59e0b"}}>
+                  <div style={{fontSize:10.5,color:T.faint,textTransform:"uppercase",marginBottom:4}}>Sucata/Perda</div>
+                  <div style={{fontSize:20,fontWeight:700,color:"#f59e0b"}}>{rendimento.sucataPct.toFixed(1)}%</div>
+                </div>
+              </div>
+              <div style={{overflowX:"auto"}}>
+                <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+                  <tbody>
+                    {[
+                      ["Peso/metro MP",fmtKg(rendimento.pesoMetroMP)+"/m"],
+                      ["Peso/metro Acabado",fmtKg(rendimento.pesoMetroPA)+"/m"],
+                      ["Peso por Barra MP",fmtKg(rendimento.pesoBarraMP)],
+                      ["Peso por Barra Acabado",fmtKg(rendimento.pesoBarraPA)],
+                      ["Coeficiente (área MP/PA)",rendimento.coeficiente.toFixed(3)],
+                      ["Redução de Área (RA) Global",rendimento.raGlobal.toFixed(2)+"%"],
+                      ["Comp. Necessário de MP (p/ barra)",fmtMM(rendimento.compNecessarioMP)],
+                      ["Ponta/Perda de Comprimento",fmtMM(rendimento.pontaPerda)],
+                    ].map(([k,v])=>(
+                      <tr key={k} style={{borderBottom:`1px solid ${T.border}50`}}>
+                        <td style={{padding:"8px 10px",color:T.muted}}>{k}</td>
+                        <td style={{padding:"8px 10px",color:T.text,fontWeight:600,textAlign:"right"}}>{v}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {aba==="roteiro"&&(
+        <div style={{...cSt,borderTop:"3px solid #8b5cf6"}}>
+          <div className="dg-grid dg-grid-2" style={{display:"grid",gap:16,marginBottom:16}}>
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:10}}>Ponto de Partida</div>
+              <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10}}>
+                <div><label style={lSt}>Ø inicial (mm)</label><input value={odIni} onChange={e=>setOdIni(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Parede inicial (mm)</label><input value={eIni} onChange={e=>setEIni(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Comp. inicial (mm)</label><input value={compIni} onChange={e=>setCompIni(e.target.value)} style={iSt}/></div>
+              </div>
+            </div>
+            <div>
+              <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:10}}>Meta Final</div>
+              <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10}}>
+                <div><label style={lSt}>Ø final (mm)</label><input value={odFinal} onChange={e=>setOdFinal(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>Parede final (mm)</label><input value={eFinal} onChange={e=>setEFinal(e.target.value)} style={iSt}/></div>
+                <div><label style={lSt}>% Redução/passe</label><input value={reducaoAlvo} onChange={e=>setReducaoAlvo(e.target.value)} placeholder="Ex: 22" style={iSt}/></div>
+              </div>
+            </div>
+          </div>
+          <button onClick={gerarRoteiro} style={{display:"flex",alignItems:"center",gap:6,background:"#8b5cf6",color:"#fff",border:"none",borderRadius:8,padding:"10px 18px",cursor:"pointer",fontWeight:700,fontSize:14,marginBottom:18}}>🔄 Gerar Roteiro Automático</button>
+
+          {passes.length>0&&(
+            <>
+              <div style={{background:"#f59e0b15",border:"1px solid #f59e0b40",borderRadius:8,padding:"9px 12px",marginBottom:14,fontSize:11.5,color:T.sub}}>
+                ⚠️ Ø e parede de cada passe são <strong style={{color:"#f59e0b"}}>sugestões matemáticas</strong> — ajuste pro valor da fieira/mandril mais próximo que vocês tiverem no estoque físico. Quando o comprimento ultrapassa 7.000mm (tanque de decapagem) e ainda há mais passes, o sistema corta ao meio automaticamente (−150mm de ponta).
+              </div>
+              <div style={{overflowX:"auto"}}>
+                <table style={{width:"100%",borderCollapse:"collapse",fontSize:12.5}}>
+                  <thead><tr style={{borderBottom:`1px solid ${T.border}`}}>
+                    {["Passe","Ø (mm)","Parede (mm)","Furo (mm)","Folga (mm)","Comp. Entrada","Comp. Saída","RA Passe","Trefilas Compat."].map(h=>(
+                      <th key={h} style={{padding:"7px 8px",textAlign:"left",color:T.muted,fontSize:10.5,textTransform:"uppercase",whiteSpace:"nowrap"}}>{h}</th>
+                    ))}
+                    <th></th>
+                  </tr></thead>
+                  <tbody>{passes.map((p,i)=>{
+                    const r=passesCalc[i];
+                    return (
+                      <tr key={i} style={{borderBottom:`1px solid ${T.border}50`}}>
+                        <td style={{padding:"6px 8px",color:T.text,fontWeight:700}}>{i+1}{r?.cortado&&<span title="Corte ao meio (>7m)" style={{marginLeft:4}}>✂️</span>}</td>
+                        <td style={{padding:"4px 8px"}}><input value={p.od} onChange={setPasseField(i,"od")} style={{...iSt,padding:"5px 7px",fontSize:12.5,width:70}}/></td>
+                        <td style={{padding:"4px 8px"}}><input value={p.parede} onChange={setPasseField(i,"parede")} style={{...iSt,padding:"5px 7px",fontSize:12.5,width:70}}/></td>
+                        <td style={{padding:"6px 8px",color:T.sub}}>{r?r.furo.toFixed(2):"—"}</td>
+                        <td style={{padding:"6px 8px",color:T.sub}}>{r?r.folga.toFixed(2):"—"}</td>
+                        <td style={{padding:"6px 8px",color:T.faint}}>{r?fmtMM(r.compEntrada):"—"}</td>
+                        <td style={{padding:"6px 8px",color:"#8b5cf6",fontWeight:600}}>{r?fmtMM(r.comp):"—"}</td>
+                        <td style={{padding:"6px 8px",color:"#06b6d4"}}>{r?r.RA.toFixed(1)+"%":"—"}</td>
+                        <td style={{padding:"6px 8px",color:r&&r.compativeis.length>0?"#10b981":"#ef4444",fontSize:11}}>{r?`${r.compativeis.length} bancada(s)`:"—"}</td>
+                        <td style={{padding:"4px 4px"}}>{passes.length>1&&<button onClick={()=>removePasse(i)} style={{background:"#ef444420",color:"#ef4444",border:"none",borderRadius:6,padding:"5px 8px",cursor:"pointer"}}><Trash2 size={11}/></button>}</td>
+                      </tr>
+                    );
+                  })}</tbody>
+                </table>
+              </div>
+              <button onClick={addPasse} style={{display:"flex",alignItems:"center",gap:5,background:"transparent",color:"#8b5cf6",border:"1px dashed #8b5cf6",borderRadius:6,padding:"6px 12px",cursor:"pointer",fontSize:12.5,fontWeight:600,marginTop:12}}><Plus size={12}/> Adicionar Passe Manualmente</button>
+            </>
+          )}
+        </div>
+      )}
+
+      {aba==="trefilas"&&(
+        <div style={{...cSt,borderTop:"3px solid #f59e0b"}}>
+          <div style={{fontSize:12,color:T.muted,marginBottom:16}}>Capacidade máxima de comprimento (mm) de entrada e saída de cada bancada de trefila — referência pra saber qual bancada roda um passe específico do roteiro acima.</div>
+          <div className="dg-grid dg-grid-3" style={{display:"grid",gap:10}}>
+            {TREFILAS_BANCADA.map(t=>(
+              <div key={t.id} style={{background:T.card2,border:`1px solid ${T.border}`,borderRadius:8,padding:"10px 12px"}}>
+                <div style={{fontSize:13,fontWeight:700,color:"#f59e0b",marginBottom:6}}>{t.id}</div>
+                <div style={{fontSize:11.5,color:T.sub}}>Entrada máx: <strong style={{color:T.text}}>{fmtMM(t.innMax)}</strong></div>
+                <div style={{fontSize:11.5,color:T.sub}}>Saída máx: <strong style={{color:T.text}}>{fmtMM(t.outMax)}</strong></div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BibliotecaPage({T,onNavigate}) {
   const cSt={background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:T.compact?14:20};
   const modules=[
@@ -3925,6 +4216,7 @@ function BibliotecaPage({T,onNavigate}) {
     {id:"conv",   emoji:"🔄", label:"Conversor de Unidades",     desc:"Converta entre kg, lb, polegadas, milímetros e outras unidades comuns.", ready:true},
     {id:"tol",    emoji:"📏", label:"Tolerâncias Dimensionais (ISO 286)", desc:"Calcule a tolerância de qualquer medida nos graus IT5 a IT16.", ready:true},
     {id:"materiaprima",emoji:"🧪",label:"Cálculo de Matéria-Prima", desc:"Calcule os insumos brutos necessários pra produzir um lote líquido de liga, com perda de fusão.", ready:true},
+    {id:"trefilacao",emoji:"🔧",label:"Trefilação de Tubos", desc:"Rendimento matéria-prima → acabado, roteiro de passes automático e bancadas de trefila.", ready:true},
   ];
   return (
     <div>
@@ -3941,7 +4233,7 @@ function BibliotecaPage({T,onNavigate}) {
       </div>
       <div className="dg-grid dg-grid-3" style={{display:"grid",gap:14}}>
         {modules.map(({id,emoji,label,desc,ready})=>(
-          <div key={label} onClick={()=>{if(!ready||!onNavigate)return;if(id==="peso")onNavigate("calc-pesos");if(id==="conv")onNavigate("calc-unidades");if(id==="ligas")onNavigate("tabela-ligas");if(id==="medidas")onNavigate("tabela-medidas");if(id==="tol")onNavigate("tabela-tolerancia");if(id==="materiaprima")onNavigate("materia-prima");}}
+          <div key={label} onClick={()=>{if(!ready||!onNavigate)return;if(id==="peso")onNavigate("calc-pesos");if(id==="conv")onNavigate("calc-unidades");if(id==="ligas")onNavigate("tabela-ligas");if(id==="medidas")onNavigate("tabela-medidas");if(id==="tol")onNavigate("tabela-tolerancia");if(id==="materiaprima")onNavigate("materia-prima");if(id==="trefilacao")onNavigate("trefilacao");}}
             className={ready?"dg-lift":""}
             style={{...cSt,opacity:ready?1:.65,cursor:ready?"pointer":"default",borderLeft:`3px solid ${ready?"#3b82f6":T.border}`}}>
             <div style={{fontSize:26,marginBottom:10}}>{emoji}</div>
